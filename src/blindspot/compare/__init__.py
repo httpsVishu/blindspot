@@ -1,0 +1,1 @@
+"""Comparators. Each one returns a list of findings for one artifact."""
