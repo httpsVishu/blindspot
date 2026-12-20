@@ -1,0 +1,26 @@
+# environments
+.venv/
+venv/
+.env
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# tools
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# blindspot runtime data
+.blindspot/
+
+# editors and os
+.vscode/
+.idea/
+.DS_Store
