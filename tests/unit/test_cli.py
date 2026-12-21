@@ -69,3 +69,26 @@ def test_project_file_is_used(tmp_path: Path) -> None:
 def test_help_lists_diff() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0 and "diff" in result.output
+
+def test_expected_file_marks_declared_change(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.csv", "id,v\n1,2\n")
+    put(tmp_path / "new", "a.csv", "id,v\n1,3\n")
+    declared = tmp_path / "expected.yaml"
+    declared.write_text("version: 1\nexpect:\n  - artifact: a.csv\n    kind: changed_cells\n    columns: [v]\n")
+    args = ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new")]
+    result = runner.invoke(app, [*args, "--expected", str(declared)])
+    assert result.exit_code == 0
+    assert "EXPECTED a.csv changed_cells [v] rows=1 (entry 0 covered)" in result.output
+    assert "UNEXPECTED" not in result.output
+    declared.write_text("version: 1\nexpect:\n  - artifact: a.csv\n    kind: changed_cells\n    columns: [w]\n")
+    result = runner.invoke(app, [*args, "--expected", str(declared)])
+    assert result.exit_code == 1
+    assert "UNEXPECTED a.csv changed_cells [v] rows=1 (entry 0 column not listed (v))" in result.output
+
+
+def test_bad_expected_file_exits_two(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.txt", "x\n")
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("expect:\n  - {artifact: a.txt, kind: made_up}\n")
+    result = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "cur"), "--expected", str(bad)])
+    assert result.exit_code == 2
