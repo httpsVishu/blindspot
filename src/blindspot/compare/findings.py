@@ -19,6 +19,7 @@ FindingKind = Literal[
     "order_only",
     "new_crash",
     "unparseable",
+    "binary_diff",
 ]
 Status = Literal["EXPECTED", "UNEXPECTED", "UNKNOWN", "UNUSED_EXPECTATION"]
 Severity = Literal["cosmetic", "semantic"]
