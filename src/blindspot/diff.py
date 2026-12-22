@@ -26,11 +26,11 @@ class DiffResult:
     artifacts: list[str] = field(default_factory=list)  # every relative path in either folder
 
 
-def _list_files(root: Path) -> dict[str, Path]:
+def list_files(root: Path) -> dict[str, Path]:
     return {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def _lookup(table: Mapping[str, T], artifact: str) -> T | None:
+def lookup(table: Mapping[str, T], artifact: str) -> T | None:
     """An exact name wins, otherwise the first matching glob in file order."""
     if artifact in table:
         return table[artifact]
@@ -50,7 +50,7 @@ def _is_text(data: bytes) -> bool:
     return True
 
 
-def _compare_pair(
+def compare_pair(
     rel: str,
     cur_path: Path,
     new_path: Path,
@@ -96,7 +96,7 @@ def diff_folders(
         if not folder.is_dir():
             raise ConfigError(f"{label} folder not found: {folder}")
 
-    cur_files, new_files = _list_files(current), _list_files(candidate)
+    cur_files, new_files = list_files(current), list_files(candidate)
     file_table = manifest.compare.files if manifest is not None else {}
     rule_table = rules.artifacts if rules is not None else {}
 
@@ -112,12 +112,12 @@ def diff_folders(
             )
         else:
             result.findings.extend(
-                _compare_pair(
+                compare_pair(
                     rel,
                     cur_files[rel],
                     new_files[rel],
-                    _lookup(file_table, rel),
-                    _lookup(rule_table, rel),
+                    lookup(file_table, rel),
+                    lookup(rule_table, rel),
                 )
             )
     return result

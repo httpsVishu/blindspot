@@ -12,6 +12,7 @@ import typer
 from .config import ConfigError, load_expected, load_manifest, load_rules
 from .diff import diff_folders
 from .expected import classify
+from .learn import learn_noise, render_learn_result, rules_to_yaml
 from .report import build_report, render_report, save_full_diffs
 from .sandbox import SandboxError
 
@@ -82,3 +83,31 @@ def diff(
     else:
         typer.echo(f"report written to {out}", err=True)
     raise typer.Exit(0 if report.verdict in ("CLEAN", "EXPECTED_ONLY") else 1)
+
+
+@app.command("learn-noise")
+def learn_noise_command(
+    current: Annotated[Path, typer.Option("--current", help="First snapshot of the current outputs.")],
+    current2: Annotated[
+        Path, typer.Option("--current2", help="Second snapshot taken back to back.")
+    ],
+    out: Annotated[
+        Path, typer.Option("--out", help="Rules file to write.")
+    ] = Path("blindspot.rules.yaml"),
+) -> None:
+    """Learn which differences between two CURRENT snapshots are noise."""
+    try:
+        project_file = Path("blindspot.yaml")
+        manifest = load_manifest(project_file) if project_file.exists() else None
+        result = learn_noise([current, current2], manifest)
+        replaced = out.exists()
+        out.write_text(rules_to_yaml(result.rules), encoding="utf-8")
+        text = render_learn_result(result, out, replaced, snapshots=2)
+    except (ConfigError, SandboxError) as exc:
+        typer.echo(f"error {exc}", err=True)
+        raise typer.Exit(2) from exc
+    except Exception as exc:
+        typer.echo(f"internal error {type(exc).__name__} {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(text)
+    raise typer.Exit(1 if result.unstable else 0)

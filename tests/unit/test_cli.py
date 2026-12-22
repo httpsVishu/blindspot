@@ -141,3 +141,31 @@ def test_text_diff_is_saved_under_blindspot_runs(tmp_path: Path) -> None:
     assert result.exit_code == 1 and "full diff in .blindspot/runs/" in result.output
     saved = list(Path(".blindspot/runs").glob("*/log.txt.diff"))
     assert len(saved) == 1 and "+c" in saved[0].read_text()
+
+def test_learn_noise_writes_rules_and_diff_uses_them(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "s.txt", "t 2026-12-20T10:00:00Z\nrows 5\n")
+    put(tmp_path / "cur2", "s.txt", "t 2026-12-20T10:00:09Z\nrows 5\n")
+    rules = tmp_path / "rules.yaml"
+    result = runner.invoke(
+        app,
+        ["learn-noise", "--current", str(tmp_path / "cur"), "--current2", str(tmp_path / "cur2"), "--out", str(rules)],
+    )
+    assert result.exit_code == 0
+    assert "s.txt masks iso_timestamp" in result.output and rules.exists()
+    quiet = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "cur2"), "--rules", str(rules)])
+    assert quiet.exit_code == 0 and "Verdict CLEAN" in quiet.output
+    noisy = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "cur2")])
+    assert noisy.exit_code == 1
+
+
+def test_learn_noise_exits_one_when_unstable_and_two_on_errors(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "t.txt", "a\nb\n")
+    put(tmp_path / "cur2", "t.txt", "a\nc\n")
+    rules = tmp_path / "rules.yaml"
+    result = runner.invoke(
+        app,
+        ["learn-noise", "--current", str(tmp_path / "cur"), "--current2", str(tmp_path / "cur2"), "--out", str(rules)],
+    )
+    assert result.exit_code == 1 and "UNSTABLE" in result.output
+    bad = runner.invoke(app, ["learn-noise", "--current", str(tmp_path / "nope"), "--current2", str(tmp_path / "cur")])
+    assert bad.exit_code == 2

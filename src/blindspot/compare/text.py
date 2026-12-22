@@ -5,15 +5,19 @@ from __future__ import annotations
 import difflib
 
 from ..config import ArtifactRules
+from ..masks import apply_masks
 from .findings import Example, Finding
 
 MAX_EXAMPLE_LINES = 20
 
 
 def prepare_text(data: bytes, rules: ArtifactRules | None = None) -> str:
-    """Step 1 of the comparison order. Step 2 (masks) is wired in here on Day 6."""
+    """Steps 1 and 2 of the comparison order. Decode, normalize line endings, apply masks."""
     text = data.decode("utf-8", errors="replace")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if rules is not None and rules.masks:
+        text = apply_masks(text, rules.masks)
+    return text
 
 
 def _lines(text: str) -> list[str]:
