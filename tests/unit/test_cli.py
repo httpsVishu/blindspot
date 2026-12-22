@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -21,22 +22,29 @@ def in_empty_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(project)
 
 
+def args(tmp_path: Path, *extra: str) -> list[str]:
+    return ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new"), *extra]
+
+
 def test_clean_run_exits_zero_and_warns(tmp_path: Path) -> None:
     for name in ("cur", "new"):
         put(tmp_path / name, "a.csv", "id,v\n1,2\n")
-    result = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new")])
+    result = runner.invoke(app, args(tmp_path))
     assert result.exit_code == 0
-    assert "noise not learned" in result.output
-    assert "0 findings across 1 artifacts" in result.output
+    assert "Verdict CLEAN" in result.output
+    assert "warning noise not learned" in result.output
+    assert "1 of 1 artifacts clean" in result.output
     assert "evidence on these outputs, not proof" in result.output
 
 
 def test_difference_exits_one(tmp_path: Path) -> None:
     put(tmp_path / "cur", "a.csv", "id,v\n1,2\n")
     put(tmp_path / "new", "a.csv", "id,v\n1,3\n")
-    result = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new")])
+    result = runner.invoke(app, args(tmp_path))
     assert result.exit_code == 1
-    assert "UNEXPECTED a.csv changed_cells [v] rows=1" in result.output
+    assert "Verdict ATTENTION" in result.output
+    assert "UNEXPECTED a.csv changed_cells [v]" in result.output
+    assert "1 rows, max abs diff 1" in result.output
 
 
 def test_rules_file_silences_warning(tmp_path: Path) -> None:
@@ -44,7 +52,7 @@ def test_rules_file_silences_warning(tmp_path: Path) -> None:
     put(tmp_path / "new", "a.txt", "x\n")
     rules = tmp_path / "r.yaml"
     rules.write_text("version: 1\nartifacts: {}\n")
-    result = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new"), "--rules", str(rules)])
+    result = runner.invoke(app, args(tmp_path, "--rules", str(rules)))
     assert result.exit_code == 0 and "noise not learned" not in result.output
 
 
@@ -62,28 +70,39 @@ def test_project_file_is_used(tmp_path: Path) -> None:
     )
     put(tmp_path / "cur", "a.csv", "id,v\n1,1.0\n")
     put(tmp_path / "new", "a.csv", "id,v\n1,1.0000001\n")
-    result = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new")])
-    assert result.exit_code == 0
+    assert runner.invoke(app, args(tmp_path)).exit_code == 0
 
 
 def test_help_lists_diff() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0 and "diff" in result.output
 
+
 def test_expected_file_marks_declared_change(tmp_path: Path) -> None:
     put(tmp_path / "cur", "a.csv", "id,v\n1,2\n")
     put(tmp_path / "new", "a.csv", "id,v\n1,3\n")
     declared = tmp_path / "expected.yaml"
     declared.write_text("version: 1\nexpect:\n  - artifact: a.csv\n    kind: changed_cells\n    columns: [v]\n")
-    args = ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new")]
-    result = runner.invoke(app, [*args, "--expected", str(declared)])
+    result = runner.invoke(app, args(tmp_path, "--expected", str(declared)))
     assert result.exit_code == 0
-    assert "EXPECTED a.csv changed_cells [v] rows=1 (entry 0 covered)" in result.output
+    assert "Verdict EXPECTED_ONLY" in result.output
+    assert "a.csv changed_cells [v] 1 rows covered by entry 0" in result.output
     assert "UNEXPECTED" not in result.output
     declared.write_text("version: 1\nexpect:\n  - artifact: a.csv\n    kind: changed_cells\n    columns: [w]\n")
-    result = runner.invoke(app, [*args, "--expected", str(declared)])
+    result = runner.invoke(app, args(tmp_path, "--expected", str(declared)))
     assert result.exit_code == 1
-    assert "UNEXPECTED a.csv changed_cells [v] rows=1 (entry 0 column not listed (v))" in result.output
+    assert "nearest expectation 0 column not listed (v)" in result.output
+
+
+def test_declared_change_that_did_not_happen_exits_one(tmp_path: Path) -> None:
+    for name in ("cur", "new"):
+        put(tmp_path / name, "a.csv", "id,v\n1,2\n")
+    declared = tmp_path / "expected.yaml"
+    declared.write_text("version: 1\nexpect:\n  - artifact: a.csv\n    kind: changed_cells\n")
+    result = runner.invoke(app, args(tmp_path, "--expected", str(declared)))
+    assert result.exit_code == 1
+    assert "UNUSED_EXPECTATION a.csv changed_cells" in result.output
+    assert "expectation 0 matched nothing" in result.output
 
 
 def test_bad_expected_file_exits_two(tmp_path: Path) -> None:
@@ -92,3 +111,33 @@ def test_bad_expected_file_exits_two(tmp_path: Path) -> None:
     bad.write_text("expect:\n  - {artifact: a.txt, kind: made_up}\n")
     result = runner.invoke(app, ["diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "cur"), "--expected", str(bad)])
     assert result.exit_code == 2
+
+
+def test_markdown_json_and_out_file(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.csv", "id,v\n1,2\n")
+    put(tmp_path / "new", "a.csv", "id,v\n1,3\n")
+    md = runner.invoke(app, args(tmp_path, "--format", "md"))
+    assert md.exit_code == 1 and "# Blindspot report" in md.output
+    js = runner.invoke(app, args(tmp_path, "--format", "json", "--out", str(tmp_path / "r.json")))
+    assert js.exit_code == 1
+    data = json.loads((tmp_path / "r.json").read_text())
+    assert data["verdict"] == "ATTENTION" and data["summary"]["unexpected"] == 1
+    assert "# Blindspot" not in js.output
+
+
+def test_allow_cosmetic(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.csv", "id,v\n1,2\n")
+    put(tmp_path / "new", "a.csv", "v,id\n2,1\n")
+    assert runner.invoke(app, args(tmp_path)).exit_code == 1
+    result = runner.invoke(app, args(tmp_path, "--allow-cosmetic"))
+    assert result.exit_code == 0
+    assert "Verdict CLEAN" in result.output and "NOTES" in result.output
+
+
+def test_text_diff_is_saved_under_blindspot_runs(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "log.txt", "a\nb\n")
+    put(tmp_path / "new", "log.txt", "a\nc\n")
+    result = runner.invoke(app, args(tmp_path))
+    assert result.exit_code == 1 and "full diff in .blindspot/runs/" in result.output
+    saved = list(Path(".blindspot/runs").glob("*/log.txt.diff"))
+    assert len(saved) == 1 and "+c" in saved[0].read_text()

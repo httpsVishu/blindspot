@@ -1,0 +1,377 @@
+"""Verdicts and reports (terminal, Markdown, JSON). The HTML report arrives on Days 8 and 9."""
+
+from __future__ import annotations
+
+import io
+from collections.abc import Collection, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from rich.console import Console
+from rich.text import Text
+
+from . import __version__
+from .compare.findings import Example, Finding
+from .config import ArtifactRules, ExpectedFile, RulesFile
+from .globs import glob_match
+
+FOOTER = "evidence on these outputs, not proof"
+Verdict = Literal["CLEAN", "EXPECTED_ONLY", "ATTENTION", "PASS", "FAIL"]
+Mode = Literal["diff", "verify"]
+ReportFormatName = Literal["term", "md", "json"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Summary(_Model):
+    artifacts: int
+    clean: int
+    expected: int
+    unexpected: int
+    unknown: int
+    unused_expectations: int
+    notes: int = 0
+
+
+class Report(_Model):
+    blindspot_version: str
+    run_id: str
+    mode: Mode
+    verdict: Verdict
+    summary: Summary
+    findings: list[Finding]
+    change: str | None = None
+    allow_cosmetic: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    noise_rules: dict[str, ArtifactRules] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------- verdicts
+
+
+def is_note(finding: Finding, allow_cosmetic: bool) -> bool:
+    """With --allow-cosmetic an unexpected cosmetic finding becomes a note."""
+    return allow_cosmetic and finding.severity == "cosmetic" and finding.status == "UNEXPECTED"
+
+
+def compute_verdict(findings: Sequence[Finding], allow_cosmetic: bool = False) -> Verdict:
+    live = [f for f in findings if not is_note(f, allow_cosmetic)]
+    if not live:
+        return "CLEAN"
+    if all(f.status == "EXPECTED" for f in live):
+        return "EXPECTED_ONLY"
+    return "ATTENTION"
+
+
+def unused_findings(expected: ExpectedFile | None, used: Collection[int]) -> list[Finding]:
+    """One finding for every declared change that did not appear."""
+    if expected is None:
+        return []
+    return [
+        Finding(
+            artifact=entry.artifact,
+            kind=entry.kind,
+            status="UNUSED_EXPECTATION",
+            columns=list(entry.columns or []),
+            paths=list(entry.paths or []),
+            note=f"expectation {index} matched nothing, the declared change did not appear",
+        )
+        for index, entry in enumerate(expected.expect)
+        if index not in used
+    ]
+
+
+def _applied_rules(rules: RulesFile | None, artifacts: Sequence[str]) -> dict[str, ArtifactRules]:
+    if rules is None:
+        return {}
+    applied: dict[str, ArtifactRules] = {}
+    for artifact in artifacts:
+        if artifact in rules.artifacts:
+            key: str | None = artifact
+        else:
+            key = next((p for p in rules.artifacts if glob_match(p, artifact)), None)
+        if key is not None:
+            applied[key] = rules.artifacts[key]
+    return applied
+
+
+def build_report(
+    *,
+    mode: Mode = "diff",
+    artifacts: Sequence[str],
+    findings: Sequence[Finding],
+    expected: ExpectedFile | None = None,
+    used: Collection[int] = (),
+    rules: RulesFile | None = None,
+    allow_cosmetic: bool = False,
+    now: datetime | None = None,
+) -> Report:
+    unused = unused_findings(expected, used)
+    notes = [f for f in findings if is_note(f, allow_cosmetic)]
+    expected_items = [f for f in findings if f.status == "EXPECTED"]
+    attention = [f for f in findings if f not in notes and f.status != "EXPECTED"] + unused
+    ordered = attention + expected_items + notes
+
+    touched = {f.artifact for f in findings}
+    summary = Summary(
+        artifacts=len(artifacts),
+        clean=sum(1 for a in artifacts if a not in touched),
+        expected=len(expected_items),
+        unexpected=sum(1 for f in attention if f.status == "UNEXPECTED"),
+        unknown=sum(1 for f in attention if f.status == "UNKNOWN"),
+        unused_expectations=len(unused),
+        notes=len(notes),
+    )
+    stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H-%M-%SZ")
+    return Report(
+        blindspot_version=__version__,
+        run_id=stamp,
+        mode=mode,
+        verdict=compute_verdict(ordered, allow_cosmetic),
+        summary=summary,
+        findings=ordered,
+        change=expected.change if expected is not None else None,
+        allow_cosmetic=allow_cosmetic,
+        warnings=["noise not learned"] if rules is None else [],
+        noise_rules=_applied_rules(rules, artifacts),
+    )
+
+
+def diff_path(run_id: str, artifact: str) -> str:
+    return f".blindspot/runs/{run_id}/{artifact}.diff"
+
+
+def save_full_diffs(report: Report, root: Path = Path(".blindspot")) -> list[Path]:
+    """Write the full text diffs to .blindspot/runs/<run_id>/."""
+    written: list[Path] = []
+    for finding in report.findings:
+        if finding.full_diff is None:
+            continue
+        path = root / "runs" / report.run_id / f"{finding.artifact}.diff"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(finding.full_diff + "\n", encoding="utf-8")
+        written.append(path)
+    return written
+
+
+# --------------------------------------------------------------------- rendering
+
+
+def _partition(report: Report) -> tuple[list[Finding], list[Finding], list[Finding]]:
+    notes = [f for f in report.findings if is_note(f, report.allow_cosmetic)]
+    expected = [f for f in report.findings if f.status == "EXPECTED"]
+    attention = [f for f in report.findings if f not in notes and f not in expected]
+    return attention, expected, notes
+
+
+def _clean(value: str) -> str:
+    return value.replace("\r", "\\r").replace("\n", "\\n")
+
+
+def _title(f: Finding) -> str:
+    detail = ", ".join(f.columns or f.paths)
+    title = f"{f.artifact} {f.kind}"
+    if detail:
+        title += f" [{detail}]"
+    if f.severity == "cosmetic":
+        title += " (cosmetic)"
+    return title
+
+
+def _extent(f: Finding) -> str:
+    parts = []
+    if f.row_count:
+        parts.append(f"{f.row_count} rows")
+    if f.line_count:
+        parts.append(f"{f.line_count} lines")
+    return " " + ", ".join(parts) if parts else ""
+
+
+def _example(ex: Example) -> str:
+    head = " ".join(part for part in (ex.key, ex.column) if part)
+    if ex.current is not None and ex.candidate is not None:
+        body = f"{_clean(ex.current)} -> {_clean(ex.candidate)}"
+    elif ex.current is not None:
+        body = f"only in current {_clean(ex.current)}"
+    elif ex.candidate is not None:
+        body = f"only in candidate {_clean(ex.candidate)}"
+    else:
+        body = ""
+    return f"{head} {body}".strip()
+
+
+def _details(f: Finding, run_id: str) -> list[tuple[bool, str]]:
+    """Detail lines for one finding. The flag marks lines that carry raw data."""
+    lines: list[tuple[bool, str]] = []
+    if f.note:
+        lines.append((False, f.note))
+    stats = []
+    if f.row_count:
+        stats.append(f"{f.row_count} rows")
+    if f.line_count:
+        stats.append(f"{f.line_count} lines")
+    if f.max_abs_diff is not None:
+        stats.append(f"max abs diff {f.max_abs_diff:g}")
+    if stats:
+        lines.append((False, ", ".join(stats)))
+    if f.row_keys:
+        shown = f.row_keys[:5]
+        more = len(f.row_keys) - len(shown)
+        keys = ", ".join(_clean(k) for k in shown)
+        lines.append((False, f"row keys {keys}" + (f" and {more} more" if more else "")))
+    lines.extend((True, _example(ex)) for ex in f.examples)
+    if f.full_diff is not None:
+        lines.append((False, f"full diff in {diff_path(run_id, f.artifact)}"))
+    if f.nearest_expectation is not None:
+        near = f.nearest_expectation
+        lines.append((False, f"nearest expectation {near.index} {near.reason}"))
+    return lines
+
+
+def _counts(s: Summary) -> str:
+    text = (
+        f"{s.expected} expected, {s.unexpected} unexpected, {s.unknown} unknown, "
+        f"{s.unused_expectations} unused expectations, {s.clean} of {s.artifacts} artifacts clean"
+    )
+    return text + (f", {s.notes} cosmetic notes" if s.notes else "")
+
+
+def _rule_text(rule: ArtifactRules) -> str:
+    text = (
+        f"masks {', '.join(rule.masks) or 'none'}, order {rule.order}, "
+        f"volatile columns {', '.join(rule.volatile_columns) or 'none'}"
+    )
+    if rule.float_tol is not None:
+        text += f", float tolerance abs {rule.float_tol.abs_:g} rel {rule.float_tol.rel:g}"
+    return text
+
+
+def _covered_by(f: Finding) -> str:
+    return f" covered by entry {f.nearest_expectation.index}" if f.nearest_expectation else ""
+
+
+_STYLE = {
+    "ATTENTION": "bold red",
+    "FAIL": "bold red",
+    "CLEAN": "bold green",
+    "EXPECTED_ONLY": "bold green",
+    "PASS": "bold green",
+    "UNEXPECTED": "red",
+    "UNKNOWN": "yellow",
+    "UNUSED_EXPECTATION": "yellow",
+    "EXPECTED": "green",
+}
+
+
+def render_term(report: Report, *, color: bool = False) -> str:
+    buffer = io.StringIO()
+    console = Console(
+        file=buffer,
+        force_terminal=color,
+        color_system="standard" if color else None,
+        no_color=not color,
+        width=120,
+        highlight=False,
+    )
+
+    def emit(*parts: str | tuple[str, str]) -> None:
+        text = Text()
+        for part in parts:
+            if isinstance(part, tuple):
+                text.append(part[0], style=part[1])
+            else:
+                text.append(part)
+        console.print(text, soft_wrap=True)
+
+    attention, expected, notes = _partition(report)
+    emit(("Verdict ", "bold"), (report.verdict, _STYLE[report.verdict]))
+    emit(_counts(report.summary))
+    if report.change:
+        emit(f"Change declared {report.change}")
+    emit("")
+
+    if attention:
+        emit(("ATTENTION", "bold red"))
+        for f in attention:
+            emit("  ", (f.status, _STYLE[f.status]), f" {_title(f)}")
+            for _raw, line in _details(f, report.run_id):
+                emit(f"    {line}")
+        emit("")
+    if expected:
+        emit(("EXPECTED", "bold green"), f" {len(expected)} collapsed")
+        for f in expected:
+            emit(f"  {_title(f)}{_extent(f)}{_covered_by(f)}")
+        emit("")
+    if notes:
+        emit(("NOTES", "bold"), " cosmetic differences allowed by --allow-cosmetic")
+        for f in notes:
+            emit(f"  {_title(f)}" + (f" {f.note}" if f.note else ""))
+        emit("")
+
+    emit(("NOISE", "bold"))
+    for warning in report.warnings:
+        emit("  ", ("warning ", "yellow"), warning)
+    for pattern, rule in report.noise_rules.items():
+        emit(f"  {pattern} {_rule_text(rule)}")
+    if not report.warnings and not report.noise_rules:
+        emit("  no noise rules applied")
+    emit("")
+    emit(FOOTER)
+    return buffer.getvalue()
+
+
+def _code(value: str) -> str:
+    return "`" + value.replace("`", "'") + "`"
+
+
+def render_md(report: Report) -> str:
+    attention, expected, notes = _partition(report)
+    out = ["# Blindspot report", "", f"**Verdict {report.verdict}**", "", _counts(report.summary)]
+    out += ["", f"Run {_code(report.run_id)}"]
+    if report.change:
+        out += ["", f"Change declared {report.change}"]
+
+    if attention:
+        out += ["", "## Attention"]
+        for f in attention:
+            out += ["", f"### {f.status} {_code(f.artifact)} {f.kind}" + _md_detail(f)]
+            for raw, line in _details(f, report.run_id):
+                out.append(f"- {_code(line) if raw else line}")
+    if expected:
+        out += ["", "## Expected", "", f"<details><summary>{len(expected)} expected findings</summary>", ""]
+        for f in expected:
+            out.append(f"- {_code(f.artifact)} {f.kind}{_md_detail(f)}{_extent(f)}{_covered_by(f)}")
+        out += ["", "</details>"]
+    if notes:
+        out += ["", "## Notes", "", "Cosmetic differences allowed by `--allow-cosmetic`.", ""]
+        out += [f"- {_code(f.artifact)} {f.kind}" + (f" {f.note}" if f.note else "") for f in notes]
+
+    out += ["", "## Noise", ""]
+    out += [f"- warning {w}" for w in report.warnings]
+    out += [f"- {_code(p)} {_rule_text(r)}" for p, r in report.noise_rules.items()]
+    if not report.warnings and not report.noise_rules:
+        out.append("- no noise rules applied")
+    out += ["", "---", "", f"*{FOOTER}*", ""]
+    return "\n".join(out)
+
+
+def _md_detail(f: Finding) -> str:
+    detail = ", ".join(f.columns or f.paths)
+    text = f" [{detail}]" if detail else ""
+    return text + (" (cosmetic)" if f.severity == "cosmetic" else "")
+
+
+def render_json(report: Report) -> str:
+    return report.model_dump_json(indent=2) + "\n"
+
+
+def render_report(report: Report, fmt: ReportFormatName, *, color: bool = False) -> str:
+    if fmt == "md":
+        return render_md(report)
+    if fmt == "json":
+        return render_json(report)
+    return render_term(report, color=color)
