@@ -182,6 +182,8 @@ def _keyed(
         findings.append(_rows_finding(artifact, "missing_rows", missing))
     if extra:
         findings.append(_rows_finding(artifact, "extra_rows", extra))
+    for finding in findings:
+        finding.key_columns = key_cols
     return findings
 
 

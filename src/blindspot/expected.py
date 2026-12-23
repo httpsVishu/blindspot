@@ -27,11 +27,20 @@ def _rows_of(finding: Finding) -> list[dict[str, str]]:
     return finding.current_rows or finding.candidate_rows
 
 
+_TEXT_KINDS = ('text_lines', 'whitespace_only', 'order_only')
+
+
+def _kind_matches(entry_kind: str, finding_kind: str) -> bool:
+    return entry_kind == finding_kind or (
+        entry_kind == 'text_lines' and finding_kind in _TEXT_KINDS
+    )
+
+
 def _check(entry: Expectation, finding: Finding) -> tuple[int, str | None]:
     """Return how many stages passed and the reason for the first failure."""
     if not glob_match(entry.artifact, finding.artifact):
         return 0, "artifact not covered"
-    if entry.kind != finding.kind:
+    if not _kind_matches(entry.kind, finding.kind):
         return 1, f"kind {finding.kind} not allowed, entry expects {entry.kind}"
     if entry.columns is not None:
         unlisted = [c for c in finding.columns if c not in entry.columns]

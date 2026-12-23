@@ -169,3 +169,54 @@ def test_learn_noise_exits_one_when_unstable_and_two_on_errors(tmp_path: Path) -
     assert result.exit_code == 1 and "UNSTABLE" in result.output
     bad = runner.invoke(app, ["learn-noise", "--current", str(tmp_path / "nope"), "--current2", str(tmp_path / "cur")])
     assert bad.exit_code == 2
+
+
+def test_html_report_to_a_file(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.csv", "id,v\n1,2\n")
+    put(tmp_path / "new", "a.csv", "id,v\n1,3\n")
+    page = tmp_path / "report.html"
+    result = runner.invoke(app, args(tmp_path, "--format", "html", "--out", str(page)))
+    assert result.exit_code == 1
+    text = page.read_text()
+    assert text.startswith("<!doctype html>") and "<h1>ATTENTION</h1>" in text
+
+
+def test_expect_from_diff_drafts_a_file_that_covers_the_diff(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.csv", "id,v\n1,2\n2,5\n")
+    put(tmp_path / "new", "a.csv", "id,v\n1,3\n2,5\n")
+    drafted = tmp_path / "expected.yaml"
+    result = runner.invoke(
+        app,
+        ["expect", "--from-diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new"), "--out", str(drafted)],
+    )
+    assert result.exit_code == 0
+    assert "Drafted 1 entries for 1 findings" in result.output and "noise not learned" in result.output
+    assert '"id": ["1"]' in drafted.read_text()
+    check = runner.invoke(app, args(tmp_path, "--expected", str(drafted)))
+    assert check.exit_code == 0 and "Verdict EXPECTED_ONLY" in check.output
+    again = runner.invoke(
+        app,
+        ["expect", "--from-diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new"), "--out", str(drafted)],
+    )
+    assert "replaced the file that was there" in again.output
+
+
+def test_expect_needs_from_diff_and_reports_errors(tmp_path: Path) -> None:
+    put(tmp_path / "cur", "a.txt", "x\n")
+    base = ["expect", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "cur"), "--out", str(tmp_path / "e.yaml")]
+    assert runner.invoke(app, base).exit_code == 2
+    missing = ["expect", "--from-diff", "--current", str(tmp_path / "nope"), "--candidate", str(tmp_path / "cur"), "--out", str(tmp_path / "e.yaml")]
+    assert runner.invoke(app, missing).exit_code == 2
+
+
+def test_expect_lists_what_it_could_not_draft(tmp_path: Path) -> None:
+    (tmp_path / "cur").mkdir()
+    (tmp_path / "new").mkdir()
+    (tmp_path / "cur" / "x.bin").write_bytes(b"\x00\x01")
+    (tmp_path / "new" / "x.bin").write_bytes(b"\x00\x02")
+    result = runner.invoke(
+        app,
+        ["expect", "--from-diff", "--current", str(tmp_path / "cur"), "--candidate", str(tmp_path / "new"), "--out", str(tmp_path / "e.yaml")],
+    )
+    assert result.exit_code == 0
+    assert "Skipped 1 that cannot be declared" in result.output and "x.bin binary_diff UNKNOWN" in result.output

@@ -54,6 +54,7 @@ class Finding(_Model):
     row_count: int = 0
     line_count: int = 0
     row_keys: list[str] = Field(default_factory=list)
+    key_columns: list[str] = Field(default_factory=list, exclude=True)
     max_abs_diff: float | None = None
     examples: list[Example] = Field(default_factory=list)
     nearest_expectation: NearestExpectation | None = None

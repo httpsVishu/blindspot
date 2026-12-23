@@ -1,0 +1,25 @@
+# Drafted by blindspot expect --from-diff.
+# Every difference found is listed as an expected change. Delete the entries you do not expect.
+# Each entry uses the tightest bounds that cover what was seen. Loosen them if the change is wider.
+version: 1
+change: "Drafted from a diff, describe the change here"
+expect:
+  - artifact: "fees.csv"
+    kind: changed_cells
+    columns: ["fee"]
+    where: {"contract": ["CL", "NG"]}
+    max_rows: 20
+
+  - artifact: "fees.csv"
+    kind: changed_cells
+    columns: ["billed"]
+    max_rows: 53
+
+  - artifact: "fees.csv"
+    kind: missing_rows
+    where: {"contract": ["HG"], "month": ["2026-07"]}
+    max_rows: 1
+
+  - artifact: "summary.json"
+    kind: changed_values
+    paths: ["$.totals.fee"]

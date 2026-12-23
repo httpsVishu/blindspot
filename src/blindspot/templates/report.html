@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blindspot report {{ report.verdict }}</title>
+<style>
+:root {
+  --bg: #f4f6f9; --panel: #ffffff; --text: #1b2230; --muted: #5b6678; --line: #e0e5ec;
+  --ok: #17703f; --ok-bg: #e5f4eb; --bad: #b3261e; --bad-bg: #fbe9e7;
+  --warn: #86560a; --warn-bg: #fcf1d6; --code: #eef1f6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11151c; --panel: #1a202a; --text: #e6e9ef; --muted: #97a3b5; --line: #2a3341;
+    --ok: #62d28f; --ok-bg: #153020; --bad: #ff8b82; --bad-bg: #3b1e1c;
+    --warn: #f0c25c; --warn-bg: #352b11; --code: #222a36;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 28px 18px 56px; }
+h1, h2, p { margin: 0; }
+.verdict { border-radius: 12px; padding: 20px 22px; border: 1px solid var(--line); background: var(--panel); }
+.verdict.ok { border-left: 8px solid var(--ok); }
+.verdict.bad { border-left: 8px solid var(--bad); }
+.eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.verdict h1 { font-size: 30px; margin-top: 2px; }
+.verdict.ok h1 { color: var(--ok); }
+.verdict.bad h1 { color: var(--bad); }
+.change { margin-top: 8px; color: var(--muted); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.tile .n { font-size: 24px; font-weight: 650; }
+.tile .l { font-size: 12px; color: var(--muted); }
+.tile.ok .n { color: var(--ok); } .tile.bad .n { color: var(--bad); } .tile.warn .n { color: var(--warn); }
+section { margin-top: 28px; }
+h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; margin-bottom: 10px; border-left: 5px solid var(--line); }
+.card.bad { border-left-color: var(--bad); } .card.warn { border-left-color: var(--warn); }
+.card.ok { border-left-color: var(--ok); }
+.head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; }
+.badge.bad { background: var(--bad-bg); color: var(--bad); }
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
+.badge.ok { background: var(--ok-bg); color: var(--ok); }
+.artifact { font-weight: 650; word-break: break-all; }
+.kind { color: var(--muted); }
+ul { margin: 8px 0 0; padding-left: 20px; }
+li { margin: 2px 0; }
+code { background: var(--code); border-radius: 5px; padding: 1px 6px; font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; }
+summary { cursor: pointer; font-weight: 600; }
+.plain { list-style: none; padding-left: 0; }
+.muted { color: var(--muted); }
+footer { margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+footer strong { color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+<header class="verdict {{ tone }}">
+  <p class="eyebrow">Blindspot verdict</p>
+  <h1>{{ report.verdict }}</h1>
+  {% if report.change %}<p class="change">Change declared {{ report.change }}</p>{% endif %}
+  <div class="tiles">
+  {% for t in tiles %}
+    <div class="tile {{ t.tone }}"><div class="n">{{ t.value }}</div><div class="l">{{ t.label }}</div></div>
+  {% endfor %}
+  </div>
+</header>
+
+{% if attention %}
+<section>
+  <h2>Attention</h2>
+  {% for c in attention %}
+  <article class="card {{ c.tone }}">
+    <div class="head">
+      <span class="badge {{ c.tone }}">{{ c.status }}</span>
+      <span class="artifact">{{ c.artifact }}</span>
+      <span class="kind">{{ c.kind }}{% if c.detail %} [{{ c.detail }}]{% endif %}{% if c.cosmetic %} (cosmetic){% endif %}</span>
+    </div>
+    <ul>
+    {% for line in c.lines %}
+      <li>{% if line.raw %}<code>{{ line.text }}</code>{% else %}{{ line.text }}{% endif %}</li>
+    {% endfor %}
+    </ul>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if expected %}
+<section>
+  <h2>Expected</h2>
+  <details>
+    <summary>{{ expected|length }} expected findings</summary>
+    <ul class="plain">
+    {% for c in expected %}
+      <li><span class="badge ok">EXPECTED</span> <span class="artifact">{{ c.artifact }}</span>
+        <span class="kind">{{ c.kind }}{% if c.detail %} [{{ c.detail }}]{% endif %}{% if c.extent %} {{ c.extent }}{% endif %}{% if c.covered %} {{ c.covered }}{% endif %}</span></li>
+    {% endfor %}
+    </ul>
+  </details>
+</section>
+{% endif %}
+
+{% if notes %}
+<section>
+  <h2>Notes</h2>
+  <p class="muted">Cosmetic differences allowed by --allow-cosmetic.</p>
+  <ul>
+  {% for c in notes %}
+    <li><span class="artifact">{{ c.artifact }}</span> <span class="kind">{{ c.kind }}</span></li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section>
+  <h2>Noise</h2>
+  <ul>
+  {% for w in report.warnings %}
+    <li><span class="badge warn">WARNING</span> {{ w }}</li>
+  {% endfor %}
+  {% for pattern, text in rules %}
+    <li><code>{{ pattern }}</code> {{ text }}</li>
+  {% endfor %}
+  {% if not report.warnings and not rules %}
+    <li class="muted">no noise rules applied</li>
+  {% endif %}
+  </ul>
+</section>
+
+<footer>
+  <strong>{{ footer }}</strong><br>
+  Blindspot {{ report.blindspot_version }}, run {{ report.run_id }}
+</footer>
+</main>
+</body>
+</html>

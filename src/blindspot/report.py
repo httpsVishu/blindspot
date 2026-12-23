@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from jinja2 import Environment, FileSystemLoader
 from rich.console import Console
 from rich.text import Text
 
@@ -20,7 +21,7 @@ from .globs import glob_match
 FOOTER = "evidence on these outputs, not proof"
 Verdict = Literal["CLEAN", "EXPECTED_ONLY", "ATTENTION", "PASS", "FAIL"]
 Mode = Literal["diff", "verify"]
-ReportFormatName = Literal["term", "md", "json"]
+ReportFormatName = Literal["term", "md", "json", "html"]
 
 
 class _Model(BaseModel):
@@ -372,6 +373,63 @@ def render_json(report: Report) -> str:
 def render_report(report: Report, fmt: ReportFormatName, *, color: bool = False) -> str:
     if fmt == "md":
         return render_md(report)
+    if fmt == "html":
+        return render_html(report)
     if fmt == "json":
         return render_json(report)
     return render_term(report, color=color)
+
+# ------------------------------------------------------------------------- html
+
+_TEMPLATES = Path(__file__).parent / "templates"
+_TONE = {
+    "CLEAN": "ok", "EXPECTED_ONLY": "ok", "PASS": "ok", "ATTENTION": "bad", "FAIL": "bad",
+}
+
+
+def _card(f: Finding, run_id: str) -> dict[str, object]:
+    return {
+        "status": f.status,
+        "tone": {"UNEXPECTED": "bad", "UNKNOWN": "warn", "UNUSED_EXPECTATION": "warn"}.get(
+            f.status, "ok"
+        ),
+        "artifact": f.artifact,
+        "kind": f.kind,
+        "detail": ", ".join(f.columns or f.paths),
+        "cosmetic": f.severity == "cosmetic",
+        "extent": _extent(f).strip(),
+        "covered": _covered_by(f).strip(),
+        "lines": [{"raw": raw, "text": text} for raw, text in _details(f, run_id)],
+    }
+
+
+def render_html(report: Report) -> str:
+    """One self-contained page. No scripts and no network requests."""
+    env = Environment(
+        loader=FileSystemLoader(_TEMPLATES), autoescape=True, trim_blocks=True, lstrip_blocks=True
+    )
+    attention, expected, notes = _partition(report)
+    s = report.summary
+
+    def tile(label: str, value: int | str, tone: str) -> dict[str, object]:
+        return {"label": label, "value": value, "tone": tone}
+
+    tiles = [
+        tile("expected", s.expected, "ok" if s.expected else "none"),
+        tile("unexpected", s.unexpected, "bad" if s.unexpected else "none"),
+        tile("unknown", s.unknown, "warn" if s.unknown else "none"),
+        tile("unused expectations", s.unused_expectations, "warn" if s.unused_expectations else "none"),
+        tile("clean artifacts", f"{s.clean} of {s.artifacts}", "none"),
+    ]
+    if s.notes:
+        tiles.append(tile("cosmetic notes", s.notes, "none"))
+    return env.get_template("report.html").render(
+        report=report,
+        tone=_TONE[report.verdict],
+        tiles=tiles,
+        attention=[_card(f, report.run_id) for f in attention],
+        expected=[_card(f, report.run_id) for f in expected],
+        notes=[_card(f, report.run_id) for f in notes],
+        rules=[(pattern, _rule_text(rule)) for pattern, rule in report.noise_rules.items()],
+        footer=FOOTER,
+    )
