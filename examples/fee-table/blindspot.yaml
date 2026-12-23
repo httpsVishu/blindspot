@@ -1,0 +1,9 @@
+version: 1
+name: fee-table
+compare:
+  files:
+    "fees.csv":
+      format: csv
+      key: [contract, month]
+    "summary.json":
+      format: json

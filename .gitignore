@@ -24,3 +24,4 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+examples/fee-table/blindspot.rules.yaml

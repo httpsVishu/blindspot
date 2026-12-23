@@ -1,0 +1,11 @@
+version: 1
+change: "Fee update for CL and NG, the summary total follows"
+expect:
+  - artifact: fees.csv
+    kind: changed_cells
+    columns: ["fee"]
+    where: { contract: ["CL", "NG"] }
+    max_rows: 20
+  - artifact: summary.json
+    kind: changed_values
+    paths: ["$.totals.fee"]
