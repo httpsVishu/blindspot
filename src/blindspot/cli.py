@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import sys
 from enum import Enum
 from pathlib import Path
@@ -9,13 +10,15 @@ from typing import Annotated
 
 import typer
 
-from .config import ConfigError, load_expected, load_manifest, load_rules
+from .config import ConfigError, Manifest, init_project, load_expected, load_manifest, load_rules
 from .diff import diff_folders
 from .draft import draft_expected, render_expected_yaml
 from .expected import classify
 from .learn import learn_noise, render_learn_result, rules_to_yaml
 from .report import build_report, render_report, save_full_diffs
+from .record import record_case
 from .sandbox import SandboxError
+from .snapshot import take_snapshot
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -154,3 +157,103 @@ def expect_command(
     if rules is None:
         typer.echo("warning: noise not learned, noise may be in the draft", err=True)
     typer.echo("Review the file and delete the entries you do not expect")
+
+
+# ------------------------------------------------------------------------ Mode B
+
+
+def _die(exc: Exception) -> typer.Exit:
+    if isinstance(exc, ConfigError | SandboxError):
+        typer.echo(f"error {exc}", err=True)
+    else:
+        typer.echo(f"internal error {type(exc).__name__} {exc}", err=True)
+    return typer.Exit(2)
+
+
+@app.command("init")
+def init_command() -> None:
+    """Write a commented blindspot.yaml and create cases/ and .blindspot/."""
+    try:
+        init_project(Path.cwd())
+    except Exception as exc:
+        raise _die(exc) from exc
+    typer.echo("Wrote blindspot.yaml and created cases/ and .blindspot/")
+    typer.echo("Edit blindspot.yaml, then record cases with blindspot record -- <old command>")
+
+
+@app.command("snapshot")
+def snapshot_command(
+    cmd: Annotated[str, typer.Option("--cmd", help='Command to run, for example "python3 new.py".')],
+    out: Annotated[Path, typer.Option("--out", help="Empty or new folder for the outputs.")],
+    case: Annotated[
+        str | None, typer.Option("--case", help="Run with the inputs and args of this case.")
+    ] = None,
+) -> None:
+    """Run a command in a clean sandbox and copy its declared outputs into a folder."""
+    try:
+        try:
+            command = shlex.split(cmd)
+        except ValueError as exc:
+            raise ConfigError(f"cannot read --cmd ({exc})") from exc
+        project_file = Path("blindspot.yaml")
+        manifest = load_manifest(project_file) if project_file.exists() else Manifest()
+        run = take_snapshot(
+            manifest=manifest,
+            command=command,
+            out=out,
+            project_dir=Path.cwd(),
+            cases_dir=Path("cases"),
+            case_id=case,
+        )
+    except Exception as exc:
+        raise _die(exc) from exc
+    state = "timed out" if run.timed_out else f"exit code {run.exit_code}"
+    typer.echo(f"Snapshot written to {out}")
+    typer.echo(f"{state}, {len(run.files)} output files, stdout {len(run.stdout)} bytes")
+
+
+@app.command(
+    "record", context_settings={"allow_extra_args": True, "ignore_unknown_options": True}
+)
+def record_command(
+    ctx: typer.Context,
+    max_cases: Annotated[
+        int | None, typer.Option("--max-cases", min=1, help="Stop recording at this many cases.")
+    ] = None,
+    name: Annotated[str | None, typer.Option("--name", help="A label stored with the case.")] = None,
+) -> None:
+    """Run the old command for real and record it as a case. Put the command after --."""
+    try:
+        command = list(ctx.args)
+        if not command:
+            raise ConfigError(
+                "give the old command after --, for example blindspot record -- perl legacy/report.pl in.csv"
+            )
+        project_file = Path("blindspot.yaml")
+        if not project_file.exists():
+            raise ConfigError("blindspot.yaml not found, run blindspot init first")
+        manifest = load_manifest(project_file)
+        stdin = None if sys.stdin.isatty() else (sys.stdin.buffer.read() or None)
+        result = record_case(
+            manifest=manifest,
+            command=command,
+            project_dir=Path.cwd(),
+            cases_dir=Path("cases"),
+            stdin=stdin,
+            name=name,
+            max_cases=max_cases,
+        )
+    except Exception as exc:
+        raise _die(exc) from exc
+    if result.case is None:
+        typer.echo(result.note)
+    elif not result.created:
+        typer.echo(f"Already recorded as case {result.case.id}")
+    else:
+        typer.echo(f"Recorded case {result.case.id}" + (f" ({name})" if name else ""))
+        run = result.run
+        assert run is not None
+        state = "timed out" if run.timed_out else f"exit code {run.exit_code}"
+        typer.echo(f"old command {state}, {len(run.files)} output files, {len(result.case.meta.input_manifest)} input files copied")
+        if run.timed_out or run.exit_code != 0:
+            typer.echo("note: the old command did not exit cleanly, the case is recorded as it ran")

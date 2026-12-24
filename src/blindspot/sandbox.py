@@ -156,7 +156,7 @@ def _execute(
     )
 
 
-def _collect(workdir: Path, globs: Iterable[str], collect_dir: Path | None) -> list[str]:
+def collect_outputs(workdir: Path, globs: Iterable[str], collect_dir: Path | None) -> list[str]:
     root = workdir.resolve()
     found: dict[str, Path] = {}
     for pattern in globs:
@@ -206,10 +206,18 @@ def run_command(
             shutil.copytree(inputs_dir, workdir, dirs_exist_ok=True, symlinks=True)
         env = build_env(env_pass, env_set)
         result = _execute(cmd, workdir, env, stdin, timeout_s)
-        result.files = _collect(workdir, output_globs, collect_dir)
+        result.files = collect_outputs(workdir, output_globs, collect_dir)
         if keep_sandbox:
             result.sandbox_dir = workdir
         return result
     finally:
         if not keep_sandbox:
             shutil.rmtree(workdir, ignore_errors=True)
+
+def run_in_place(
+    cmd: Sequence[str], *, cwd: Path, stdin: bytes | None, timeout_s: float
+) -> RunResult:
+    """Run cmd for real in cwd with the caller's environment. Only record uses this."""
+    if not cmd:
+        raise SandboxError("empty command")
+    return _execute(cmd, cwd, dict(os.environ), stdin, timeout_s)

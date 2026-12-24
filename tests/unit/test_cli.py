@@ -220,3 +220,55 @@ def test_expect_lists_what_it_could_not_draft(tmp_path: Path) -> None:
     )
     assert result.exit_code == 0
     assert "Skipped 1 that cannot be declared" in result.output and "x.bin binary_diff UNKNOWN" in result.output
+
+
+def test_init_writes_a_loadable_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from blindspot.config import load_manifest
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    monkeypatch.chdir(fresh)
+    result = runner.invoke(app, ["init"])
+    assert result.exit_code == 0 and "Wrote blindspot.yaml" in result.output
+    manifest = load_manifest(fresh / "blindspot.yaml")
+    assert manifest.old is not None and manifest.timeout_s == 60
+    assert (fresh / "cases").is_dir() and (fresh / ".blindspot").is_dir()
+    assert "# Blindspot project file" in (fresh / "blindspot.yaml").read_text()
+    again = runner.invoke(app, ["init"])
+    assert again.exit_code == 2 and "already exists" in again.output
+
+
+def test_record_and_snapshot_commands(project: Path, tmp_path: Path) -> None:
+    first = runner.invoke(app, ["record", "--name", "first", "--", "sh", "legacy/report.sh", "data/in.txt"])
+    assert first.exit_code == 0 and "Recorded case " in first.output and "(first)" in first.output
+    assert "old command exit code 0, 1 output files, 2 input files copied" in first.output
+    case_id = first.output.split("Recorded case ")[1].split()[0]
+    again = runner.invoke(app, ["record", "--", "sh", "legacy/report.sh", "data/in.txt"])
+    assert again.exit_code == 0 and f"Already recorded as case {case_id}" in again.output
+    out = tmp_path / "snap"
+    snap = runner.invoke(app, ["snapshot", "--cmd", "sh migrated/report.sh", "--case", case_id, "--out", str(out)])
+    assert snap.exit_code == 0 and "1 output files" in snap.output
+    assert (out / "out" / "result.txt").read_text() == "HELLO\n"
+
+
+def test_record_reads_stdin_and_honours_max_cases(project: Path) -> None:
+    piped = runner.invoke(app, ["record", "--", "sh", "legacy/report.sh", "data/in.txt"], input="abc")
+    assert piped.exit_code == 0 and "Recorded case" in piped.output
+    limited = runner.invoke(app, ["record", "--max-cases", "1", "--", "sh", "legacy/report.sh", "config/app.ini"])
+    assert limited.exit_code == 0 and "Not recorded, 1 cases already exist" in limited.output
+
+
+def test_record_and_snapshot_errors_exit_two(tmp_path: Path, project: Path) -> None:
+    assert runner.invoke(app, ["record"]).exit_code == 2
+    assert runner.invoke(app, ["record", "--", "sh", "other.sh"]).exit_code == 2
+    assert runner.invoke(app, ["record", "--", "sh", "legacy/report.sh", "/etc/hostname"]).exit_code == 2
+    assert runner.invoke(app, ["snapshot", "--cmd", "sh -c 'unclosed", "--out", str(tmp_path / "s")]).exit_code == 2
+    assert runner.invoke(app, ["snapshot", "--cmd", "true", "--case", "zzzzzzzzzz", "--out", str(tmp_path / "s")]).exit_code == 2
+
+
+def test_record_needs_a_project_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    monkeypatch.chdir(bare)
+    result = runner.invoke(app, ["record", "--", "sh", "x.sh"])
+    assert result.exit_code == 2 and "run blindspot init first" in result.output

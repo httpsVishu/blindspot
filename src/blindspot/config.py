@@ -177,3 +177,57 @@ def load_expected(path: Path) -> ExpectedFile:
 
 def load_rules(path: Path) -> RulesFile:
     return _load(RulesFile, path)
+
+# ----------------------------------------------------------------------- blindspot init
+
+INIT_TEMPLATE = """\
+# Blindspot project file. Evidence on these outputs, not proof.
+version: 1
+name: my-project
+
+# The script you trust today (old) and the one under review (new).
+old:
+  cmd: ["perl", "legacy/report.pl"]
+new:
+  cmd: ["python3", "migrated/report.py"]
+  editable: ["migrated/report.py"]   # only the fix loop may edit these files
+
+# Extra input files copied into every sandbox, and the output files to compare.
+inputs: []     # for example ["config/*.ini"]
+outputs: []    # for example ["out/*.csv", "out/*.json"]
+
+# The sandbox starts with an empty environment. Only these variables exist.
+env:
+  pass: ["PATH"]
+  set:
+    TZ: "UTC"
+    LC_ALL: "C.UTF-8"
+
+timeout_s: 60
+learn:
+  runs: 3        # how often old runs per case to learn noise, minimum 2
+  delay_s: 1.1   # pause between those runs
+
+compare:
+  stdout: text
+  stderr: ignore       # or text
+  exit_code: exact     # or any_nonzero
+  files: {}
+  # files:
+  #   "out/*.csv":
+  #     format: csv
+  #     key: auto
+  #     float_tol: { abs: 1.0e-9, rel: 1.0e-6 }
+  #   "out/*.json":
+  #     format: json
+"""
+
+
+def init_project(project_dir: Path) -> None:
+    """Write a commented blindspot.yaml and create cases/ and .blindspot/."""
+    target = project_dir / "blindspot.yaml"
+    if target.exists():
+        raise ConfigError("blindspot.yaml already exists, nothing was changed")
+    target.write_text(INIT_TEMPLATE, encoding="utf-8")
+    (project_dir / "cases").mkdir(exist_ok=True)
+    (project_dir / ".blindspot").mkdir(exist_ok=True)
