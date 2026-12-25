@@ -272,3 +272,106 @@ def test_record_needs_a_project_file(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.chdir(bare)
     result = runner.invoke(app, ["record", "--", "sh", "x.sh"])
     assert result.exit_code == 2 and "run blindspot init first" in result.output
+
+
+# ------------------------------------------------------------------ Mode B commands
+
+
+def learn_it(*extra: str):
+    return runner.invoke(app, ["learn", "--runs", "2", "--delay", "0", *extra])
+
+
+def test_learn_verify_and_self_check(project: Path, make_case, tmp_path: Path) -> None:
+    case = make_case()
+    learned = learn_it()
+    assert learned.exit_code == 0
+    assert "Learned noise rules from 1 cases, 2 runs each" in learned.output
+    assert "1 cases have a golden" in learned.output and Path("blindspot.rules.yaml").exists()
+
+    passed = runner.invoke(app, ["verify"])
+    assert passed.exit_code == 0 and "Verdict PASS" in passed.output
+    assert "CASES 1 cases, 1 MATCH" in passed.output and "evidence on these outputs, not proof" in passed.output
+
+    assert runner.invoke(app, ["self-check"]).exit_code == 0
+    assert "self-check passed" in runner.invoke(app, ["self-check"]).output
+
+    (project / "migrated" / "report.sh").write_text('mkdir -p out\ntr a-z A-Z < "$1" > out/result.txt\necho "finished $1"\n')
+    failed = runner.invoke(app, ["verify", "--json", str(tmp_path / "r.json")])
+    assert failed.exit_code == 1 and "Verdict FAIL" in failed.output and f"(case {case.id})" in failed.output
+    import json
+    data = json.loads((tmp_path / "r.json").read_text())
+    assert data["mode"] == "verify" and data["verdict"] == "FAIL" and data["cases"][0]["status"] == "MISMATCH"
+    assert data["findings"][0]["case"] == case.id
+
+
+def test_verify_options(project: Path, make_case) -> None:
+    one = make_case("data/in.txt")
+    (project / "data" / "two.txt").write_text("two\n")
+    two = make_case("data/two.txt")
+    assert learn_it().exit_code == 0
+    (project / "migrated" / "other.sh").write_text('mkdir -p out\ntr a-z A-Z < "$1" > out/result.txt\necho changed\n')
+    swapped = runner.invoke(app, ["verify", "--new", "sh migrated/other.sh", "--fail-fast"])
+    assert swapped.exit_code == 1 and "fail-fast stopped the run, 1 cases were not run" in swapped.output
+    only_two = runner.invoke(app, ["verify", "--cases", two.id])
+    assert only_two.exit_code == 0 and "CASES 1 cases, 1 MATCH" in only_two.output
+    slow = (project / "migrated" / "slow.sh")
+    slow.write_text("sleep 5\n")
+    timed = runner.invoke(app, ["verify", "--new", "sh migrated/slow.sh", "--timeout", "0.3", "--cases", one.id])
+    assert timed.exit_code == 1 and "NEW_TIMEOUT" in timed.output
+
+
+def test_verify_with_an_expected_file(project: Path, make_case) -> None:
+    make_case()
+    assert learn_it().exit_code == 0
+    (project / "migrated" / "report.sh").write_text('mkdir -p out\ntr a-z A-Z < "$1" > out/result.txt\necho "finished $1"\n')
+    declared = project / "expected.yaml"
+    declared.write_text("version: 1\nexpect:\n  - artifact: stdout\n    kind: text_lines\n    max_lines: 1\n")
+    result = runner.invoke(app, ["verify", "--expected", str(declared)])
+    assert result.exit_code == 0 and "Verdict EXPECTED_ONLY" in result.output
+
+
+def test_learn_and_verify_errors(project: Path, make_case, tmp_path: Path) -> None:
+    assert runner.invoke(app, ["verify"]).exit_code == 2  # no cases yet
+    make_case()
+    assert runner.invoke(app, ["verify"]).exit_code == 2  # no golden yet
+    assert "run blindspot learn first" in runner.invoke(app, ["verify"]).output
+    assert learn_it("--cases", "zzzzzzzzzz").exit_code == 2
+    assert runner.invoke(app, ["learn", "--runs", "1"]).exit_code == 2  # below the minimum
+
+
+def test_learn_exit_code_for_unstable_cases_and_subset_merge(project: Path, make_case) -> None:
+    (project / "legacy" / "report.sh").write_text('mkdir -p out\ntr a-z A-Z < "$1" > out/result.txt\necho "pid $$"\n')
+    noisy = make_case()
+    assert learn_it().exit_code == 0
+    assert "stdout:\n  masks:\n  - pid" in Path("blindspot.rules.yaml").read_text() or "masks:" in Path("blindspot.rules.yaml").read_text()
+    (project / "legacy" / "report.sh").write_text('mkdir -p out\ntr a-z A-Z < "$1" > out/result.txt\necho "run $$"\n')
+    (project / "data" / "bad.txt").write_text("x\n")
+    unstable = make_case("data/bad.txt")
+    result = learn_it("--cases", unstable.id)
+    assert result.exit_code == 1 and "UNSTABLE CASES" in result.output
+    assert "pid" in Path("blindspot.rules.yaml").read_text()  # the earlier rule survives a subset run
+    assert noisy.golden_dir.exists()
+    verify = runner.invoke(app, ["verify"])
+    assert "OLD_UNSTABLE" in verify.output
+
+
+def test_report_command_renders_the_latest_run(project: Path, make_case, tmp_path: Path) -> None:
+    make_case()
+    assert runner.invoke(app, ["report"]).exit_code == 2  # nothing yet
+    learn_it()
+    runner.invoke(app, ["verify"])
+    md = runner.invoke(app, ["report", "--format", "md"])
+    assert md.exit_code == 0 and "# Blindspot report" in md.output and "**Verdict PASS**" in md.output
+    page = tmp_path / "r.html"
+    assert runner.invoke(app, ["report", "--format", "html", "--out", str(page)]).exit_code == 0
+    assert "<h2>Cases</h2>" in page.read_text()
+
+
+def test_verify_saves_the_full_diff_per_case(project: Path, make_case) -> None:
+    case = make_case()
+    assert learn_it().exit_code == 0
+    (project / "migrated" / "report.sh").write_text('mkdir -p out\ntr a-z A-Z < "$1" > out/result.txt\necho "finished $1"\n')
+    result = runner.invoke(app, ["verify"])
+    assert result.exit_code == 1 and "full diff in .blindspot/runs/" in result.output
+    saved = list(Path(".blindspot/runs").glob(f"*/{case.id}/stdout.diff"))
+    assert len(saved) == 1 and "+finished data/in.txt" in saved[0].read_text()

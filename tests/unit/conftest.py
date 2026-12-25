@@ -1,6 +1,11 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
+from blindspot.cases import Case
+from blindspot.config import load_manifest
+from blindspot.record import record_case
 
 MANIFEST = """\
 version: 1
@@ -38,3 +43,23 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "data" / "in.txt").write_text("hello\n")
     monkeypatch.chdir(root)
     return root
+
+
+@pytest.fixture
+def make_case(project: Path) -> Callable[..., Case]:
+    """Record a case with the old script. Extra args default to the input file."""
+
+    def _make(*args: str, stdin: bytes | None = None, name: str | None = None) -> Case:
+        result = record_case(
+            manifest=load_manifest(project / "blindspot.yaml"),
+            command=["sh", "legacy/report.sh", *(args or ("data/in.txt",))],
+            project_dir=project,
+            cases_dir=project / "cases",
+            stdin=stdin,
+            name=name,
+            max_cases=None,
+        )
+        assert result.case is not None
+        return result.case
+
+    return _make

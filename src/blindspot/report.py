@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from collections import Counter
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from rich.text import Text
 
 from . import __version__
 from .compare.findings import Example, Finding
-from .config import ArtifactRules, ExpectedFile, RulesFile
+from .config import ArtifactRules, ConfigError, ExpectedFile, RulesFile
 from .globs import glob_match
 
 FOOTER = "evidence on these outputs, not proof"
@@ -38,6 +39,16 @@ class Summary(_Model):
     notes: int = 0
 
 
+CaseStatus = Literal["MATCH", "MISMATCH", "OLD_UNSTABLE", "NEW_TIMEOUT", "ERROR"]
+
+
+class CaseResult(_Model):
+    id: str
+    name: str | None = None
+    status: CaseStatus
+    detail: str | None = None
+
+
 class Report(_Model):
     blindspot_version: str
     run_id: str
@@ -49,6 +60,7 @@ class Report(_Model):
     allow_cosmetic: bool = False
     warnings: list[str] = Field(default_factory=list)
     noise_rules: dict[str, ArtifactRules] = Field(default_factory=dict)
+    cases: list[CaseResult] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------- verdicts
@@ -100,6 +112,43 @@ def _applied_rules(rules: RulesFile | None, artifacts: Sequence[str]) -> dict[st
     return applied
 
 
+def _artifact_key(f: Finding) -> str:
+    return f"{f.case}/{f.artifact}" if f.case else f.artifact
+
+
+def _final_verdict(
+    mode: str,
+    expected: ExpectedFile | None,
+    findings: Sequence[Finding],
+    allow_cosmetic: bool,
+    cases: Sequence[CaseResult],
+) -> Verdict:
+    verdict = compute_verdict(findings, allow_cosmetic)
+    if mode != "verify":
+        return verdict
+    broken = any(c.status in ("NEW_TIMEOUT", "ERROR") for c in cases)
+    if expected is None:
+        return "FAIL" if verdict != "CLEAN" or broken else "PASS"
+    return "ATTENTION" if broken else verdict
+
+
+_CASE_ORDER = ("MATCH", "MISMATCH", "OLD_UNSTABLE", "NEW_TIMEOUT", "ERROR")
+_CASE_TONE = {
+    "MATCH": "ok", "MISMATCH": "bad", "OLD_UNSTABLE": "warn", "NEW_TIMEOUT": "bad", "ERROR": "bad",
+}
+_CASE_STYLE = {"ok": "green", "bad": "red", "warn": "yellow"}
+
+
+def _case_counts(cases: Sequence[CaseResult]) -> str:
+    counts: Counter[str] = Counter(c.status for c in cases)
+    parts = ", ".join(f"{counts[s]} {s}" for s in _CASE_ORDER if counts[s])
+    return f"{len(cases)} cases, {parts}"
+
+
+def _case_line(c: CaseResult) -> str:
+    return c.id + (f" {c.name}" if c.name else "") + (f" {c.detail}" if c.detail else "")
+
+
 def build_report(
     *,
     mode: Mode = "diff",
@@ -110,6 +159,8 @@ def build_report(
     rules: RulesFile | None = None,
     allow_cosmetic: bool = False,
     now: datetime | None = None,
+    cases: Sequence[CaseResult] = (),
+    artifact_names: Sequence[str] | None = None,
 ) -> Report:
     unused = unused_findings(expected, used)
     notes = [f for f in findings if is_note(f, allow_cosmetic)]
@@ -117,7 +168,7 @@ def build_report(
     attention = [f for f in findings if f not in notes and f.status != "EXPECTED"] + unused
     ordered = attention + expected_items + notes
 
-    touched = {f.artifact for f in findings}
+    touched = {_artifact_key(f) for f in findings}
     summary = Summary(
         artifacts=len(artifacts),
         clean=sum(1 for a in artifacts if a not in touched),
@@ -132,18 +183,20 @@ def build_report(
         blindspot_version=__version__,
         run_id=stamp,
         mode=mode,
-        verdict=compute_verdict(ordered, allow_cosmetic),
+        verdict=_final_verdict(mode, expected, ordered, allow_cosmetic, cases),
         summary=summary,
         findings=ordered,
         change=expected.change if expected is not None else None,
         allow_cosmetic=allow_cosmetic,
         warnings=["noise not learned"] if rules is None else [],
-        noise_rules=_applied_rules(rules, artifacts),
+        noise_rules=_applied_rules(rules, artifact_names if artifact_names is not None else artifacts),
+        cases=list(cases),
     )
 
 
-def diff_path(run_id: str, artifact: str) -> str:
-    return f".blindspot/runs/{run_id}/{artifact}.diff"
+def diff_path(run_id: str, artifact: str, case: str | None = None) -> str:
+    folder = f"{case}/" if case else ""
+    return f".blindspot/runs/{run_id}/{folder}{artifact}.diff"
 
 
 def save_full_diffs(report: Report, root: Path = Path(".blindspot")) -> list[Path]:
@@ -152,7 +205,7 @@ def save_full_diffs(report: Report, root: Path = Path(".blindspot")) -> list[Pat
     for finding in report.findings:
         if finding.full_diff is None:
             continue
-        path = root / "runs" / report.run_id / f"{finding.artifact}.diff"
+        path = root / "runs" / report.run_id / (finding.case or "") / f"{finding.artifact}.diff"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(finding.full_diff + "\n", encoding="utf-8")
         written.append(path)
@@ -180,6 +233,8 @@ def _title(f: Finding) -> str:
         title += f" [{detail}]"
     if f.severity == "cosmetic":
         title += " (cosmetic)"
+    if f.case:
+        title += f" (case {f.case})"
     return title
 
 
@@ -208,6 +263,8 @@ def _example(ex: Example) -> str:
 def _details(f: Finding, run_id: str) -> list[tuple[bool, str]]:
     """Detail lines for one finding. The flag marks lines that carry raw data."""
     lines: list[tuple[bool, str]] = []
+    if f.case:
+        lines.append((False, f"case {f.case}"))
     if f.note:
         lines.append((False, f.note))
     stats = []
@@ -226,7 +283,7 @@ def _details(f: Finding, run_id: str) -> list[tuple[bool, str]]:
         lines.append((False, f"row keys {keys}" + (f" and {more} more" if more else "")))
     lines.extend((True, _example(ex)) for ex in f.examples)
     if f.full_diff is not None:
-        lines.append((False, f"full diff in {diff_path(run_id, f.artifact)}"))
+        lines.append((False, f"full diff in {diff_path(run_id, f.artifact, f.case)}"))
     if f.nearest_expectation is not None:
         near = f.nearest_expectation
         lines.append((False, f"nearest expectation {near.index} {near.reason}"))
@@ -313,6 +370,12 @@ def render_term(report: Report, *, color: bool = False) -> str:
             emit(f"  {_title(f)}" + (f" {f.note}" if f.note else ""))
         emit("")
 
+    if report.cases:
+        emit(("CASES", "bold"), f" {_case_counts(report.cases)}")
+        for c in report.cases:
+            emit("  ", (c.status, _CASE_STYLE[_CASE_TONE[c.status]]), f" {_case_line(c)}")
+        emit("")
+
     emit(("NOISE", "bold"))
     for warning in report.warnings:
         emit("  ", ("warning ", "yellow"), warning)
@@ -351,6 +414,10 @@ def render_md(report: Report) -> str:
         out += ["", "## Notes", "", "Cosmetic differences allowed by `--allow-cosmetic`.", ""]
         out += [f"- {_code(f.artifact)} {f.kind}" + (f" {f.note}" if f.note else "") for f in notes]
 
+    if report.cases:
+        out += ["", "## Cases", "", _case_counts(report.cases), ""]
+        out += [f"- {c.status} {_code(c.id)}" + _case_line(c)[len(c.id):] for c in report.cases]
+
     out += ["", "## Noise", ""]
     out += [f"- warning {w}" for w in report.warnings]
     out += [f"- {_code(p)} {_rule_text(r)}" for p, r in report.noise_rules.items()]
@@ -363,7 +430,8 @@ def render_md(report: Report) -> str:
 def _md_detail(f: Finding) -> str:
     detail = ", ".join(f.columns or f.paths)
     text = f" [{detail}]" if detail else ""
-    return text + (" (cosmetic)" if f.severity == "cosmetic" else "")
+    text += " (cosmetic)" if f.severity == "cosmetic" else ""
+    return text + (f" (case {f.case})" if f.case else "")
 
 
 def render_json(report: Report) -> str:
@@ -432,4 +500,27 @@ def render_html(report: Report) -> str:
         notes=[_card(f, report.run_id) for f in notes],
         rules=[(pattern, _rule_text(rule)) for pattern, rule in report.noise_rules.items()],
         footer=FOOTER,
+        cases=[
+            {"status": c.status, "tone": _CASE_TONE[c.status], "id": c.id, "name": c.name, "detail": c.detail}
+            for c in report.cases
+        ],
+        case_counts=_case_counts(report.cases) if report.cases else "",
     )
+
+
+# ------------------------------------------------------------------ stored results
+
+
+def save_result(report: Report, root: Path = Path(".blindspot")) -> Path:
+    """Keep the result JSON of a run so that blindspot report can render it again."""
+    path = root / "runs" / report.run_id / "result.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_json(report), encoding="utf-8")
+    return path
+
+
+def load_latest_result(root: Path = Path(".blindspot")) -> Report:
+    found = sorted((root / "runs").glob("*/result.json")) if (root / "runs").is_dir() else []
+    if not found:
+        raise ConfigError("no earlier run found in .blindspot/runs, run diff or verify first")
+    return Report.model_validate_json(found[-1].read_text(encoding="utf-8"))

@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import math
+import shutil
+import tempfile
+import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
+from .cases import Case
 from .compare.findings import Example, Finding
 from .compare.text import prepare_text
 from .config import ArtifactRules, ConfigError, FileCompare, FloatTol, Manifest, RulesFile
 from .diff import compare_pair, list_files, lookup
-from .masks import masks_matching
+from .masks import MASK_NAMES, masks_matching
+from .sandbox import resolve_script_paths
+from .snapshot import run_to_folder
 
 JITTER_CAP = 1e-6
 JITTER_FACTOR = 10
@@ -201,7 +208,11 @@ def _learn_one(
     return Unstable(rel, reason, _region(found))
 
 
-def learn_noise(snapshots: Sequence[Path], manifest: Manifest | None = None) -> LearnResult:
+def learn_noise(
+    snapshots: Sequence[Path],
+    manifest: Manifest | None = None,
+    exclude: Collection[str] = (),
+) -> LearnResult:
     """Learn noise rules from two or more snapshots of the same CURRENT outputs."""
     if len(snapshots) < 2:
         raise ConfigError("noise learning needs at least two snapshots")
@@ -213,6 +224,8 @@ def learn_noise(snapshots: Sequence[Path], manifest: Manifest | None = None) -> 
     file_table = manifest.compare.files if manifest is not None else {}
     result = LearnResult()
     for rel in sorted(set().union(*listings)):
+        if rel in exclude:
+            continue
         absent = [i + 1 for i, files in enumerate(listings) if rel not in files]
         if absent:
             result.unstable.append(Unstable(rel, f"file missing in snapshot {absent[0]}"))
@@ -263,5 +276,171 @@ def render_learn_result(result: LearnResult, out: Path, replaced: bool, snapshot
             lines += [f"    {row}" for row in item.region]
     lines += ["", f"{result.no_noise} artifacts matched without any rule"]
     lines.append("Run learn-noise again on another day, noise that only shows across days or machines is not visible in back-to-back snapshots.")
+    lines += ["", "evidence on these outputs, not proof"]
+    return "\n".join(lines)
+
+# ------------------------------------------------------------------------ Mode B
+
+STREAM_FILES = frozenset({"stdout", "stderr", "exit_code.json"})
+
+
+def merge_rules(a: ArtifactRules, b: ArtifactRules) -> ArtifactRules:
+    """Rules are merged across cases. Union of masks and volatile columns, widest tolerance."""
+    tol: FloatTol | None
+    if a.float_tol is None or b.float_tol is None:
+        tol = a.float_tol or b.float_tol
+    else:
+        tol = FloatTol(abs_=max(a.float_tol.abs_, b.float_tol.abs_), rel=max(a.float_tol.rel, b.float_tol.rel))
+    chosen = set(a.masks) | set(b.masks)
+    return ArtifactRules(
+        masks=[name for name in MASK_NAMES if name in chosen],
+        order="insensitive" if "insensitive" in (a.order, b.order) else "sensitive",
+        volatile_columns=sorted(set(a.volatile_columns) | set(b.volatile_columns)),
+        float_tol=tol,
+    )
+
+
+def merge_rule_files(base: RulesFile, extra: RulesFile) -> RulesFile:
+    merged = dict(base.artifacts)
+    for name, rule in extra.artifacts.items():
+        merged[name] = merge_rules(merged[name], rule) if name in merged else rule
+    return RulesFile(artifacts=merged)
+
+
+@dataclass
+class CaseLearn:
+    case_id: str
+    unstable: list[Unstable] = field(default_factory=list)
+
+    @property
+    def stable(self) -> bool:
+        return not self.unstable
+
+
+@dataclass
+class CasesLearnResult:
+    rules: RulesFile = field(default_factory=RulesFile)
+    cases: list[CaseLearn] = field(default_factory=list)
+
+
+def _read_exit(folder: Path) -> tuple[int | None, bool]:
+    data = json.loads((folder / "exit_code.json").read_text(encoding="utf-8"))
+    return data["exit_code"], bool(data["timed_out"])
+
+
+def _write_golden(case: Case, run_dir: Path) -> None:
+    if case.golden_dir.exists():
+        shutil.rmtree(case.golden_dir)
+    case.golden_dir.mkdir(parents=True)
+    for name in sorted(STREAM_FILES):
+        shutil.copyfile(run_dir / name, case.golden_dir / name)
+    for rel, path in list_files(run_dir).items():
+        if rel in STREAM_FILES:
+            continue
+        target = case.golden_dir / "files" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+
+
+def _mark_unstable(case: Case, problems: Sequence[Unstable]) -> None:
+    if case.golden_dir.exists():
+        shutil.rmtree(case.golden_dir)
+    payload = {
+        "unstable": [
+            {"artifact": p.artifact, "reason": p.reason, "region": p.region} for p in problems
+        ]
+    }
+    case.unstable_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def learn_cases(
+    *,
+    manifest: Manifest,
+    cases: Sequence[Case],
+    project_dir: Path,
+    runs: int,
+    delay_s: float,
+    sleep: Callable[[float], None] = time.sleep,
+) -> CasesLearnResult:
+    """Run old several times per case, learn the noise and write golden/ for stable cases."""
+    if runs < 2:
+        raise ConfigError("learning needs at least two runs per case")
+    base = resolve_script_paths(manifest.require_old().cmd, project_dir)
+    exclude = {"exit_code.json"}
+    if manifest.compare.stderr == "ignore":
+        exclude.add("stderr")
+
+    merged: dict[str, ArtifactRules] = {}
+    result = CasesLearnResult()
+    for case in cases:
+        with tempfile.TemporaryDirectory(prefix="blindspot-learn-") as tmp:
+            folders: list[Path] = []
+            for index in range(runs):
+                if index:
+                    sleep(delay_s)
+                folder = Path(tmp) / f"run{index}"
+                run_to_folder(
+                    [*base, *case.meta.args],
+                    manifest,
+                    folder,
+                    inputs_dir=case.inputs_dir,
+                    stdin=case.read_stdin(),
+                    timeout_s=manifest.timeout_s,
+                    nested=False,
+                )
+                folders.append(folder)
+
+            problems: list[Unstable] = []
+            codes = [_read_exit(folder) for folder in folders]
+            if any(timed_out for _, timed_out in codes):
+                problems.append(Unstable("exit_code", "old command timed out"))
+            elif len({code for code, _ in codes}) > 1:
+                problems.append(
+                    Unstable("exit_code", f"exit code differs between runs {[c for c, _ in codes]}")
+                )
+            found = learn_noise(folders, manifest, exclude=exclude)
+            problems += found.unstable
+
+            if problems:
+                _mark_unstable(case, problems)
+            else:
+                _write_golden(case, folders[0])
+                case.unstable_path.unlink(missing_ok=True)
+                for name, rule in found.rules.artifacts.items():
+                    merged[name] = merge_rules(merged[name], rule) if name in merged else rule
+        result.cases.append(CaseLearn(case.id, problems))
+    result.rules = RulesFile(artifacts=merged)
+    return result
+
+
+def render_cases_learn_result(result: CasesLearnResult, out: Path, replaced: bool, runs: int) -> str:
+    unstable = [c for c in result.cases if not c.stable]
+    lines = [f"Learned noise rules from {len(result.cases)} cases, {runs} runs each"]
+    lines.append(
+        f"{len(result.rules.artifacts)} rules created, {len(unstable)} unstable cases, "
+        f"{len(result.cases) - len(unstable)} cases have a golden"
+    )
+    lines.append(f"Wrote {out}" + (" and replaced the file that was there" if replaced else ""))
+    if result.rules.artifacts:
+        lines += ["", "RULES"]
+        for name, rule in result.rules.artifacts.items():
+            parts = []
+            if rule.masks:
+                parts.append(f"masks {', '.join(rule.masks)}")
+            if rule.order == "insensitive":
+                parts.append("order insensitive")
+            if rule.volatile_columns:
+                parts.append(f"volatile columns {', '.join(rule.volatile_columns)}")
+            if rule.float_tol is not None:
+                parts.append(f"float tolerance rel {rule.float_tol.rel:g}")
+            lines.append(f"  {name} {', '.join(parts)}")
+    if unstable:
+        lines += ["", "UNSTABLE CASES, left out of every verdict"]
+        for item in unstable:
+            for problem in item.unstable:
+                lines.append(f"  {item.case_id} {problem.artifact} {problem.reason}")
+                lines += [f"    {row}" for row in problem.region]
+    lines.append("")
+    lines.append("Run learn again on another day, noise that only shows across days or machines is not visible in back-to-back runs.")
     lines += ["", "evidence on these outputs, not proof"]
     return "\n".join(lines)

@@ -119,6 +119,18 @@ footer strong { color: var(--text); }
 </section>
 {% endif %}
 
+{% if cases %}
+<section>
+  <h2>Cases</h2>
+  <p class="muted">{{ case_counts }}</p>
+  <ul>
+  {% for c in cases %}
+    <li><span class="badge {{ c.tone }}">{{ c.status }}</span> <code>{{ c.id }}</code>{% if c.name %} {{ c.name }}{% endif %}{% if c.detail %} {{ c.detail }}{% endif %}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 <section>
   <h2>Noise</h2>
   <ul>

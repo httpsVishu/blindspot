@@ -200,3 +200,90 @@ def test_full_diff_is_saved_and_mentioned(tmp_path: Path) -> None:
     assert "-b" in written[0].read_text() and "+c" in written[0].read_text()
     assert f"full diff in .blindspot/runs/{report.run_id}/logs/run.txt.diff" in render_term(report)
     assert save_full_diffs(build_report(artifacts=[], findings=[]), tmp_path / "x") == []
+
+# ------------------------------------------------------------------------ Mode B
+
+from blindspot.report import (  # noqa: E402
+    CaseResult,
+    Report,
+    load_latest_result,
+    render_html,
+    save_result,
+)
+
+
+def cases(*statuses: str) -> list[CaseResult]:
+    return [CaseResult(id=f"case{i:06d}", name=f"n{i}", status=s) for i, s in enumerate(statuses)]  # type: ignore[arg-type]
+
+
+def test_mode_b_verdicts_without_an_expected_file() -> None:
+    ok = build_report(mode="verify", artifacts=["a/stdout"], findings=[], cases=cases("MATCH", "OLD_UNSTABLE"))
+    assert ok.verdict == "PASS"
+    bad = Finding(artifact="stdout", kind="text_lines", case="case000000")
+    assert build_report(mode="verify", artifacts=["case000000/stdout"], findings=[bad], cases=cases("MISMATCH")).verdict == "FAIL"
+    assert build_report(mode="verify", artifacts=[], findings=[], cases=cases("MATCH", "NEW_TIMEOUT")).verdict == "FAIL"
+    assert build_report(mode="verify", artifacts=[], findings=[], cases=cases("ERROR")).verdict == "FAIL"
+
+
+def test_mode_b_verdicts_with_an_expected_file() -> None:
+    expected = ExpectedFile.model_validate({"version": 1, "expect": [{"artifact": "stdout", "kind": "text_lines"}]})
+    finding = Finding(artifact="stdout", kind="text_lines", case="case000000")
+    covered = classify([finding], expected)
+    report = build_report(mode="verify", artifacts=["case000000/stdout"], findings=covered.findings,
+                          expected=expected, used=covered.used, cases=cases("MATCH"))
+    assert report.verdict == "EXPECTED_ONLY"
+    timed = build_report(mode="verify", artifacts=[], findings=[], expected=None, cases=cases("NEW_TIMEOUT"))
+    assert timed.verdict == "FAIL"
+    both = build_report(mode="verify", artifacts=["case000000/stdout"], findings=covered.findings,
+                        expected=expected, used=covered.used, cases=cases("NEW_TIMEOUT"))
+    assert both.verdict == "ATTENTION"
+
+
+def test_artifacts_are_counted_per_case() -> None:
+    finding = Finding(artifact="stdout", kind="text_lines", case="c1")
+    report = build_report(mode="verify", artifacts=["c1/stdout", "c2/stdout"], findings=[finding], cases=cases("MISMATCH", "MATCH"))
+    assert (report.summary.artifacts, report.summary.clean) == (2, 1)
+
+
+def test_cases_show_in_every_format() -> None:
+    finding = Finding(artifact="stdout", kind="text_lines", case="case000000")
+    report = build_report(mode="verify", artifacts=["case000000/stdout"], findings=[finding],
+                          cases=cases("MISMATCH", "OLD_UNSTABLE"))
+    term = render_term(report)
+    assert "CASES 2 cases, 1 MISMATCH, 1 OLD_UNSTABLE" in term
+    assert "  MISMATCH case000000 n0" in term and "case case000000" in term
+    assert "UNEXPECTED stdout text_lines (case case000000)" in term
+    md = render_md(report)
+    assert "## Cases" in md and "- MISMATCH `case000000` n0" in md and "(case case000000)" in md
+    html = render_html(report)
+    assert "<h2>Cases</h2>" in html and "2 cases, 1 MISMATCH, 1 OLD_UNSTABLE" in html
+    assert "<code>case000000</code>" in html
+
+
+def test_save_and_load_the_latest_result(tmp_path: Path) -> None:
+    older = build_report(artifacts=[], findings=[], now=datetime(2026, 1, 1, tzinfo=UTC))
+    newer = build_report(mode="verify", artifacts=[], findings=[], cases=cases("MATCH"), now=datetime(2026, 2, 1, tzinfo=UTC))
+    save_result(older, tmp_path)
+    path = save_result(newer, tmp_path)
+    assert path == tmp_path / "runs" / "2026-02-01T00-00-00Z" / "result.json"
+    loaded = load_latest_result(tmp_path)
+    assert isinstance(loaded, Report) and loaded.mode == "verify" and loaded.cases[0].status == "MATCH"
+    from blindspot.config import ConfigError
+    import pytest
+    with pytest.raises(ConfigError, match="no earlier run"):
+        load_latest_result(tmp_path / "empty")
+
+
+def test_full_diffs_of_different_cases_do_not_overwrite_each_other(tmp_path: Path) -> None:
+    from blindspot.report import diff_path
+
+    findings = [
+        compare_text(b"a\nb\n", b"a\nX\n", artifact="stdout")[0].model_copy(update={"case": "c1"}),
+        compare_text(b"a\nb\n", b"a\nY\n", artifact="stdout")[0].model_copy(update={"case": "c2"}),
+    ]
+    report = build_report(mode="verify", artifacts=["c1/stdout", "c2/stdout"], findings=findings)
+    written = save_full_diffs(report, tmp_path)
+    assert [p.parent.name for p in written] == ["c1", "c2"]
+    assert "+X" in written[0].read_text() and "+Y" in written[1].read_text()
+    assert diff_path("run", "stdout", "c1") == ".blindspot/runs/run/c1/stdout.diff"
+    assert diff_path("run", "stdout") == ".blindspot/runs/run/stdout.diff"
