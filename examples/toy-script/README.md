@@ -1,7 +1,6 @@
 # Toy script demo (Mode B)
 
-Synthetic data only. An old bash and awk script is ported to Python. The port carries six
-planted differences. Each one only shows on one input, so one case catches one difference.
+This demo uses made up data. It is a small bash and awk script that reads an orders CSV and writes `out/orders.csv` and `out/summary.csv`, and a Python port of it. I put six differences into the port on purpose. Each one only shows up on one of the inputs, so each case catches exactly one difference. The old script reads a blank `qty` as 0, so the crash case only breaks the new one.
 
 | Case | Planted difference | What Blindspot reports |
 |---|---|---|
@@ -19,8 +18,11 @@ Run it from this folder.
 bash run-demo.sh
 ```
 
-It records the seven cases with the old script, runs `learn` (the old script prints its process
-id, so the rules file gets a `pid` mask), runs `self-check` (old against old, passes) and runs
-`verify` (new against old, `FAIL` with six mismatching cases). The last command exits with code 1.
+Here is what the script does, in order.
 
-Blindspot gives evidence on these outputs, not proof.
+1. It deletes any cases recorded here before, then records the seven cases by running the old script on each input.
+2. It runs `learn`. The old script prints its process id, so the learned rules get a `pid` mask for stdout.
+3. It runs `self-check`, which runs the old script against itself. This passes, which tells you the rules and the sandbox are fine.
+4. It runs `verify`, which runs the new script on the same cases. The clean case matches and the other six mismatch, so `verify` exits with code 1. The demo script ends with that exit code on purpose.
+
+Blindspot gives evidence on these outputs, not proof. It is independent and not affiliated with anyone.
