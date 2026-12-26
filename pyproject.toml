@@ -23,6 +23,7 @@ agent = ["openai==1.51.2"]
 mcp = ["mcp==1.0.0"]
 dev = [
   "pytest==8.3.3",
+  "jsonschema==4.23.0",
   "ruff==0.6.9",
   "mypy==1.11.2",
   "types-PyYAML==6.0.12.20240917",

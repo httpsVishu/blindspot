@@ -1,0 +1,464 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "blindspot-result",
+  "$defs": {
+    "ArtifactRules": {
+      "additionalProperties": false,
+      "properties": {
+        "masks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Masks",
+          "type": "array"
+        },
+        "order": {
+          "default": "sensitive",
+          "enum": [
+            "sensitive",
+            "insensitive"
+          ],
+          "title": "Order",
+          "type": "string"
+        },
+        "volatile_columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Volatile Columns",
+          "type": "array"
+        },
+        "float_tol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FloatTol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ArtifactRules",
+      "type": "object"
+    },
+    "CaseResult": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "status": {
+          "enum": [
+            "MATCH",
+            "MISMATCH",
+            "OLD_UNSTABLE",
+            "NEW_TIMEOUT",
+            "ERROR"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "title": "CaseResult",
+      "type": "object"
+    },
+    "Example": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current"
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate"
+        }
+      },
+      "title": "Example",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "description": "One difference between current and candidate for one artifact.",
+      "properties": {
+        "artifact": {
+          "title": "Artifact",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "changed_cells",
+            "missing_rows",
+            "extra_rows",
+            "changed_values",
+            "missing_file",
+            "extra_file",
+            "schema",
+            "text_lines",
+            "whitespace_only",
+            "order_only",
+            "new_crash",
+            "unparseable",
+            "binary_diff"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "default": "UNEXPECTED",
+          "enum": [
+            "EXPECTED",
+            "UNEXPECTED",
+            "UNKNOWN",
+            "UNUSED_EXPECTATION"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "severity": {
+          "default": "semantic",
+          "enum": [
+            "cosmetic",
+            "semantic"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "case": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Case"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "row_count": {
+          "default": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "line_count": {
+          "default": 0,
+          "title": "Line Count",
+          "type": "integer"
+        },
+        "row_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Row Keys",
+          "type": "array"
+        },
+        "max_abs_diff": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Abs Diff"
+        },
+        "examples": {
+          "items": {
+            "$ref": "#/$defs/Example"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "nearest_expectation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NearestExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "artifact",
+        "kind"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "FloatTol": {
+      "additionalProperties": false,
+      "description": "Numbers match when either the abs or the rel tolerance holds.",
+      "properties": {
+        "abs": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Abs",
+          "type": "number"
+        },
+        "rel": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Rel",
+          "type": "number"
+        }
+      },
+      "title": "FloatTol",
+      "type": "object"
+    },
+    "NearestExpectation": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "reason"
+      ],
+      "title": "NearestExpectation",
+      "type": "object"
+    },
+    "Summary": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "title": "Artifacts",
+          "type": "integer"
+        },
+        "clean": {
+          "title": "Clean",
+          "type": "integer"
+        },
+        "expected": {
+          "title": "Expected",
+          "type": "integer"
+        },
+        "unexpected": {
+          "title": "Unexpected",
+          "type": "integer"
+        },
+        "unknown": {
+          "title": "Unknown",
+          "type": "integer"
+        },
+        "unused_expectations": {
+          "title": "Unused Expectations",
+          "type": "integer"
+        },
+        "notes": {
+          "default": 0,
+          "title": "Notes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifacts",
+        "clean",
+        "expected",
+        "unexpected",
+        "unknown",
+        "unused_expectations"
+      ],
+      "title": "Summary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "blindspot_version": {
+      "title": "Blindspot Version",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "diff",
+        "verify"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "CLEAN",
+        "EXPECTED_ONLY",
+        "ATTENTION",
+        "PASS",
+        "FAIL"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "change": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Change"
+    },
+    "allow_cosmetic": {
+      "default": false,
+      "title": "Allow Cosmetic",
+      "type": "boolean"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "noise_rules": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ArtifactRules"
+      },
+      "title": "Noise Rules",
+      "type": "object"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/CaseResult"
+      },
+      "title": "Cases",
+      "type": "array"
+    }
+  },
+  "required": [
+    "blindspot_version",
+    "run_id",
+    "mode",
+    "verdict",
+    "summary",
+    "findings"
+  ],
+  "title": "Report",
+  "type": "object",
+  "description": "Result JSON of blindspot diff and blindspot verify. Evidence on these outputs, not proof."
+}

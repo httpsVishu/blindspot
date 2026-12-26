@@ -1,0 +1,22 @@
+version: 1
+name: toy-script
+old:
+  cmd: ["bash", "legacy/report.sh"]
+new:
+  cmd: ["python3", "migrated/report.py"]
+outputs:
+  - "out/*.csv"
+env:
+  pass: ["PATH"]
+timeout_s: 30
+learn:
+  runs: 2
+  delay_s: 0
+compare:
+  files:
+    "out/orders.csv":
+      format: csv
+      key: [id]
+    "out/summary.csv":
+      format: csv
+      key: [metric]

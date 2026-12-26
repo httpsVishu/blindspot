@@ -25,3 +25,8 @@ htmlcov/
 .idea/
 .DS_Store
 examples/fee-table/blindspot.rules.yaml
+examples/toy-script/cases/
+examples/toy-script/out/
+examples/toy-script/blindspot.rules.yaml
+examples/fee-table/drafted.yaml
+examples/fee-table/report.html
